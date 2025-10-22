@@ -1,0 +1,336 @@
+# PostCrossing Database Schema Design
+
+## Overview
+This document describes the complete database schema for a PostCrossing-like system using MongoDB.
+
+## Collections
+
+### 1. Users Collection
+Stores all registered user information.
+
+```json
+{
+  "_id": ObjectId,
+  "username": String (unique, required),
+  "email": String (unique, required),
+  "password": String (hashed, required),
+  "profile": {
+    "firstName": String,
+    "lastName": String,
+    "bio": String,
+    "avatar": String (URL),
+    "dateOfBirth": Date
+  },
+  "address": {
+    "street": String,
+    "city": String,
+    "state": String,
+    "country": String (required),
+    "postalCode": String,
+    "countryCode": String (ISO 2-letter code)
+  },
+  "preferences": {
+    "categories": [String],
+    "languages": [String],
+    "allowDuplicates": Boolean
+  },
+  "statistics": {
+    "sent": Number (default: 0),
+    "received": Number (default: 0),
+    "traveling": Number (default: 0),
+    "registered": Date,
+    "lastActive": Date
+  },
+  "status": String (enum: ['active', 'inactive', 'suspended']),
+  "slots": {
+    "total": Number (default: 5),
+    "available": Number (default: 5)
+  },
+  "createdAt": Date,
+  "updatedAt": Date
+}
+```
+
+**Indexes:**
+- `username`: unique
+- `email`: unique
+- `address.country`: for country-based queries
+- `status`: for active user queries
+
+---
+
+### 2. Postcards Collection
+Stores all postcard information and tracking.
+
+```json
+{
+  "_id": ObjectId,
+  "postcardId": String (unique, format: "CC-NNNNNNN"),
+  "sender": {
+    "userId": ObjectId (ref: Users),
+    "username": String,
+    "country": String
+  },
+  "receiver": {
+    "userId": ObjectId (ref: Users),
+    "username": String,
+    "country": String,
+    "address": {
+      "street": String,
+      "city": String,
+      "state": String,
+      "country": String,
+      "postalCode": String
+    }
+  },
+  "status": String (enum: ['requested', 'sent', 'traveling', 'received', 'expired']),
+  "message": String,
+  "imageUrl": String,
+  "tags": [String],
+  "dates": {
+    "requested": Date,
+    "sent": Date,
+    "received": Date
+  },
+  "travelTime": Number (days),
+  "distance": Number (km),
+  "isReciprocal": Boolean (default: false),
+  "reciprocalFor": ObjectId (ref: Postcards, nullable),
+  "createdAt": Date,
+  "updatedAt": Date
+}
+```
+
+**Indexes:**
+- `postcardId`: unique
+- `sender.userId`: for user's sent cards
+- `receiver.userId`: for user's received cards
+- `status`: for filtering by status
+- `dates.requested`: for sorting by date
+- Compound index: `{sender.userId: 1, status: 1}`
+- Compound index: `{receiver.userId: 1, status: 1}`
+
+---
+
+### 3. PostcardQueue Collection
+Manages the reciprocal matching queue.
+
+```json
+{
+  "_id": ObjectId,
+  "userId": ObjectId (ref: Users, unique),
+  "username": String,
+  "country": String,
+  "countryCode": String,
+  "preferences": {
+    "categories": [String],
+    "languages": [String]
+  },
+  "pendingPostcards": [
+    {
+      "postcardId": ObjectId (ref: Postcards),
+      "requestedAt": Date
+    }
+  ],
+  "lastMatchedAt": Date,
+  "priority": Number (default: 0),
+  "createdAt": Date,
+  "updatedAt": Date
+}
+```
+
+**Indexes:**
+- `userId`: unique
+- `country`: for country-based matching
+- `priority`: for queue ordering
+- `lastMatchedAt`: for fair distribution
+
+---
+
+### 4. Favorites Collection
+Stores user's favorite postcards.
+
+```json
+{
+  "_id": ObjectId,
+  "userId": ObjectId (ref: Users),
+  "postcardId": ObjectId (ref: Postcards),
+  "notes": String,
+  "createdAt": Date
+}
+```
+
+**Indexes:**
+- Compound index: `{userId: 1, postcardId: 1}` (unique)
+- `userId`: for user's favorites
+
+---
+
+### 5. Messages Collection
+Stores messages between users.
+
+```json
+{
+  "_id": ObjectId,
+  "senderId": ObjectId (ref: Users),
+  "receiverId": ObjectId (ref: Users),
+  "postcardId": ObjectId (ref: Postcards, optional),
+  "subject": String,
+  "body": String,
+  "isRead": Boolean (default: false),
+  "createdAt": Date
+}
+```
+
+**Indexes:**
+- `receiverId`: for inbox queries
+- `senderId`: for sent messages
+- Compound index: `{receiverId: 1, isRead: 1}`
+
+---
+
+### 6. Countries Collection
+Reference data for countries.
+
+```json
+{
+  "_id": ObjectId,
+  "code": String (ISO 2-letter, unique),
+  "name": String,
+  "postcardsSent": Number (default: 0),
+  "postcardsReceived": Number (default: 0),
+  "activeUsers": Number (default: 0),
+  "flag": String (emoji or URL)
+}
+```
+
+**Indexes:**
+- `code`: unique
+- `name`: for searches
+
+---
+
+### 7. Notifications Collection
+User notifications.
+
+```json
+{
+  "_id": ObjectId,
+  "userId": ObjectId (ref: Users),
+  "type": String (enum: ['postcard_received', 'postcard_sent', 'message', 'milestone']),
+  "title": String,
+  "message": String,
+  "relatedId": ObjectId (optional),
+  "isRead": Boolean (default: false),
+  "createdAt": Date
+}
+```
+
+**Indexes:**
+- Compound index: `{userId: 1, isRead: 1}`
+- `createdAt`: for sorting
+
+---
+
+## Relationships
+
+1. **Users → Postcards**: One-to-Many (as sender and receiver)
+2. **Users → PostcardQueue**: One-to-One (active queue entry)
+3. **Users → Favorites**: One-to-Many
+4. **Users → Messages**: One-to-Many (as sender and receiver)
+5. **Users → Notifications**: One-to-Many
+6. **Postcards → Postcards**: Self-referencing (reciprocal relationship)
+
+---
+
+## Key Design Decisions
+
+### 1. PostcardId Format
+- Format: `CC-NNNNNNN` (e.g., US-1234567, CN-4087990)
+- `CC`: ISO country code of sender
+- `NNNNNNN`: Sequential number per country
+
+### 2. Reciprocal Matching Algorithm
+The system uses a queue-based approach:
+1. User requests to send a card → gets a random address
+2. User entry added to PostcardQueue
+3. When another user requests, system matches from queue
+4. Matches based on: different countries, preferences, fair distribution
+
+### 3. Slot System
+- Each user has limited slots (default: 5)
+- Sending a card consumes a slot
+- Receiving a registered card frees up a slot
+- Prevents spam and ensures reciprocity
+
+### 4. Status Flow
+```
+requested → sent → traveling → received
+                              ↓
+                          expired (optional)
+```
+
+### 5. Denormalization Strategy
+- Store username with userId in postcards for quick display
+- Store country information in multiple places for faster queries
+- Trade-off: Faster reads, more complex updates
+
+---
+
+## Data Integrity Rules
+
+1. **User slots**: `available <= total` and `available >= 0`
+2. **Postcard status**: Can only transition forward (no backwards)
+3. **Reciprocal matching**: Sender and receiver must be from different countries
+4. **Queue uniqueness**: User can only have one active queue entry
+5. **Postcard registration**: Only receiver can mark as received
+
+---
+
+## Scalability Considerations
+
+1. **Sharding Strategy**: Shard by `country` for geographic distribution
+2. **Replication**: Read replicas for heavy read operations
+3. **Caching**: Cache country statistics, user profiles, active postcards
+4. **Archive**: Move old received postcards to archive collection after 1 year
+5. **Pagination**: Use cursor-based pagination for large result sets
+
+---
+
+## Sample Queries
+
+### Get user's traveling postcards
+```javascript
+db.postcards.find({
+  "sender.userId": userId,
+  "status": { $in: ["sent", "traveling"] }
+}).sort({ "dates.sent": -1 })
+```
+
+### Get available match for user
+```javascript
+db.postcardQueue.find({
+  "country": { $ne: userCountry },
+  "userId": { $ne: userId }
+}).sort({ priority: -1, lastMatchedAt: 1 }).limit(1)
+```
+
+### Update statistics on postcard received
+```javascript
+// Transaction: Update postcard status, user stats, free up sender slot
+session.startTransaction()
+db.postcards.updateOne({_id: postcardId}, {$set: {status: "received"}})
+db.users.updateOne({_id: receiverId}, {$inc: {"statistics.received": 1}})
+db.users.updateOne({_id: senderId}, {$inc: {"slots.available": 1}})
+session.commitTransaction()
+```
+
+---
+
+## Security Considerations
+
+1. **Address Privacy**: Only show address to designated sender
+2. **Email Privacy**: Never expose in API responses
+3. **Password**: Always hash with bcrypt (minimum 10 rounds)
+4. **Rate Limiting**: Limit card requests per day
+5. **Input Validation**: Validate all user inputs, especially addresses
